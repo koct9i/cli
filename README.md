@@ -35,11 +35,30 @@ Use `myapp completion --install bash` (or `fish` / `zsh`) to write the script
 under `$XDG_DATA_HOME`, defaulting to `~/.local/share`. Add `--debug` to include
 completion diagnostics on stderr.
 
+Bash loads installed scripts through `bash-completion`; Fish loads them
+automatically. For Zsh, add the installation directory to `fpath` before running
+`compinit` in `~/.zshrc`:
+
+```zsh
+fpath=("${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions" $fpath)
+autoload -Uz compinit
+compinit
+```
+
 Completion suggests commands, flags, and values. Set `Suggestions` to a
 `[]cli.Suggestion` for fixed choices, or provide a `Completion` callback that
 calls `completion.Suggest(text, note)` for dynamic values. JSON flags and
 arguments suggest fields and values from their Go types and `json` / `help`
 tags; size flags and arguments suggest unit suffixes.
+
+`StringSliceFlag` embeds the reusable `ValueSliceCompletion` mixin.
+`Suggestions` match the last item in a comma-separated value, preserving
+earlier items. It respects `SliceFlagSeparator` and
+`DisableSliceFlagSeparator` on the active command. Custom `Completion` callbacks
+receive the full flag value.
+When multiple choices are configured but only one matches, completion also
+offers that value with the separator appended. This keeps the shell from
+finishing the argument, letting the user choose a separator or a space.
 
 ## Relaxed JSON (`jsonr`)
 

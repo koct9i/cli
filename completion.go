@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +55,42 @@ func (v *ValueCompletion) Complete(ctx context.Context, completion *Completion) 
 		if strings.HasPrefix(s.Text, completion.Input) {
 			completion.Suggest(s.Text, s.Note)
 		}
+	}
+}
+
+// ValueSliceCompletion adds completion for separated lists of values.
+type ValueSliceCompletion struct {
+	ValueCompletion
+}
+
+func (v *ValueSliceCompletion) Complete(ctx context.Context, completion *Completion) {
+	separator := ","
+	if command := completion.Command; command != nil {
+		if command.DisableSliceFlagSeparator {
+			separator = ""
+		} else {
+			separator = cmp.Or(command.SliceFlagSeparator, separator)
+		}
+	}
+	if v.Completion != nil {
+		v.Completion(ctx, completion)
+	}
+	prefix, input := "", completion.Input
+	if separator != "" {
+		// Split from the left like the flag parser, including overlapping separators.
+		for item := range strings.SplitSeq(input, separator) {
+			input = item
+		}
+		prefix = completion.Input[:len(completion.Input)-len(input)]
+	}
+	for _, s := range v.Suggestions {
+		if strings.HasPrefix(s.Text, input) {
+			completion.Suggest(prefix+s.Text, s.Note)
+		}
+	}
+	if separator != "" && len(completion.Output) == 1 && len(v.Suggestions) > 1 {
+		// Suggest separator to prevent finishing the argument.
+		completion.Suggest(completion.Output[0].Text+separator, "")
 	}
 }
 
@@ -699,56 +737,77 @@ func (s *Completion) normalizeWords() {
 	s.Words = args
 }
 
+var nonNameRe = regexp.MustCompile(`[^A-Za-z0-9]+`)
+
+func makeName(s string) string {
+	return nonNameRe.ReplaceAllStringFunc(s, func(part string) string {
+		return fmt.Sprintf("_%x_", part)
+	})
+}
+
 // generateCompletionScript returns a path relative to XDG_DATA_HOME and its contents.
 // command is the completed executable; handler is the executable serving requests.
+// Neither command nor handler may contain a single quote.
+//
+// Completion of "command [args...]" calls "handler completion [--debug] --complete shell -- [args...]".
 func generateCompletionScript(shell, command, handler string, debug bool) (scriptPath string, script string, err error) {
-	// FIXME: Validate --alias as a basename and escape command and handler for each
-	// shell, including generated function identifiers. An alias like ../../../escaped
-	// escapes the installation directory; shell metacharacters also enter the source.
-	debugFlag := ""
+	name := makeName(command)
+	flags := ""
 	if debug {
-		debugFlag = " --debug"
+		flags = " --debug"
 	}
-	switch shell {
-	case shellBash:
-		scriptPath = fmt.Sprintf("bash-completion/completions/%s", command)
-		script = fmt.Sprintf(`__%s_complete_bash() {
-  mapfile -t COMPREPLY < <("%[2]s" completion%[3]s --complete bash -- "${COMP_WORDS[@]:1:COMP_CWORD}")
+	switch {
+	case shell == shellBash && runtime.GOOS == "darwin":
+		scriptPath = filepath.Join("bash-completion", "completions", command)
+		script = fmt.Sprintf(`_%[1]s() {
+  local completion
+  COMPREPLY=()
+  while IFS= read -r completion; do
+    COMPREPLY+=("$completion")
+  done < <(command '%[3]s' completion%[4]s --complete bash -- "${COMP_WORDS[@]:1:COMP_CWORD}")
 }
-complete -o bashdefault -o default -F __%[1]s_complete_bash %[1]s
-`, command, handler, debugFlag)
+complete -o bashdefault -o default -F _%[1]s -- '%[2]s'
+`, name, command, handler, flags)
 
-	case shellFish:
-		scriptPath = fmt.Sprintf("fish/vendor_completions.d/%s.fish", command)
-		script = fmt.Sprintf(`function __fish_%[1]s_complete
-  set -l args (commandline -opc) (commandline -ct)
+	case shell == shellBash:
+		scriptPath = filepath.Join("bash-completion", "completions", command)
+		script = fmt.Sprintf(`_%[1]s() {
+  mapfile -t COMPREPLY < <(command '%[3]s' completion%[4]s --complete bash -- "${COMP_WORDS[@]:1:COMP_CWORD}")
+}
+complete -o bashdefault -o default -F _%[1]s -- '%[2]s'
+`, name, command, handler, flags)
+
+	case shell == shellFish:
+		scriptPath = filepath.Join("fish", "vendor_completions.d", command+".fish")
+		script = fmt.Sprintf(`function _%[1]s
+  set -l args (commandline -opc)
   set -e args[1]
-  set -g __fish_%[1]s_completions ("%[2]s" completion%[3]s --complete fish -- $args)
-  set -q __fish_%[1]s_completions[1]
+  set -l current (commandline -ct)
+  set current (commandline -ot --input="$current")
+  set -g _%[1]s_comp (command '%[3]s' completion%[4]s --complete fish -- $args "$current")
+  set -q _%[1]s_comp[1]
 end
-complete -f -n '__fish_%[1]s_complete' -a '$__fish_%[1]s_completions' -c "%[1]s"
-`, command, handler, debugFlag)
+complete -f -n _%[1]s -a '$_%[1]s_comp' -c '%[2]s'
+`, name, command, handler, flags)
 
-	case shellZsh:
-		scriptPath = fmt.Sprintf("zsh/site-functions/_%s", command)
-		script = fmt.Sprintf(`#compdef %[1]s
+	case shell == shellZsh:
+		scriptPath = filepath.Join("zsh", "site-functions", "_"+command)
+		script = fmt.Sprintf(`#compdef %[2]s
 _%[1]s() {
   local -a completions
-  completions=(${(f)"$("%[2]s" completion%[3]s --complete zsh -- "${words[@]:1:$((CURRENT-1))}")"})
+  completions=(${(f)"$(command '%[3]s' completion%[4]s --complete zsh -- "${words[@]:1:$((CURRENT-1))}")"})
   if (( ${#completions[@]} )); then
     _describe 'completions' completions
   else
     _default
   fi
 }
-compdef _%[1]s %[1]s
-if [ "$funcstack[1]" = "_%[1]s" ]; then
-  _%[1]s
+compdef -- _%[1]s '%[2]s'
+if [[ "${funcstack[1]}" == '_%[2]s' ]]; then
+  _%[1]s "$@"
 fi
-`, command, handler, debugFlag)
+`, name, command, handler, flags)
 
-	case "":
-		return "", "", fmt.Errorf("shell is not specified")
 	default:
 		return "", "", fmt.Errorf("shell %q is not supported yet, supported: bash, fish, zsh", shell)
 	}

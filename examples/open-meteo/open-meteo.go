@@ -171,19 +171,6 @@ var dailyWeatherVariables = []cli.Suggestion{
 	{Text: "vapour_pressure_deficit_max", Note: "Maximum Vapour Pressure Deficit"},
 }
 
-// completeWeatherVariables matches the last name in a comma-separated flag value.
-func completeWeatherVariables(variables []cli.Suggestion) cli.CompleteFunc {
-	return func(_ context.Context, completion *cli.Completion) {
-		start := strings.LastIndex(completion.Input, ",") + 1
-		prefix, input := completion.Input[:start], completion.Input[start:]
-		for _, variable := range variables {
-			if strings.HasPrefix(variable.Text, input) {
-				completion.Suggest(prefix+variable.Text, variable.Note)
-			}
-		}
-	}
-}
-
 // ForecastRequest contains parameters for https://open-meteo.com/en/docs.
 // JSON and help tags also describe the fields to shell completion.
 type ForecastRequest struct {
@@ -291,19 +278,19 @@ func newCommand(client *http.Client) *cli.Command {
 				Usage:       "Current weather variables (comma-separated or repeated)",
 				Value:       request.Current,
 				Destination: &request.Current,
-				Completion:  completeWeatherVariables(currentWeatherVariables),
+				Suggestions: currentWeatherVariables,
 			},
 			&cli.StringSliceFlag{
 				Name:        "hourly",
 				Usage:       "Hourly weather variables (comma-separated or repeated)",
 				Destination: &request.Hourly,
-				Completion:  completeWeatherVariables(hourlyWeatherVariables),
+				Suggestions: hourlyWeatherVariables,
 			},
 			&cli.StringSliceFlag{
 				Name:        "daily",
 				Usage:       "Daily weather variables (comma-separated or repeated)",
 				Destination: &request.Daily,
-				Completion:  completeWeatherVariables(dailyWeatherVariables),
+				Suggestions: dailyWeatherVariables,
 			},
 			&cli.StringFlag{
 				Name:        "timezone",

@@ -134,16 +134,16 @@ func TestWeatherVariableCompletion(t *testing.T) {
 			{"daily excludes current", []string{"--daily", "is_day"}, nil},
 			{"unknown", []string{"--hourly", "unknown"}, nil},
 			{"repeated flag", []string{"--hourly", "rain", "--hourly", "snow"}, []string{"snow_depth", "snowfall"}},
-			{"comma separated", []string{"--current", "temperature_2m,wind_speed_"}, []string{"temperature_2m,wind_speed_10m"}},
-			{"multiple commas", []string{"--hourly", "rain,snowfall,weather_"}, []string{"rain,snowfall,weather_code"}},
-			{"inline flag", []string{"--daily=temperature_2m_max,sunrise"}, []string{"temperature_2m_max,sunrise"}},
+			{"comma separated", []string{"--current", "temperature_2m,wind_speed_"}, []string{"temperature_2m,wind_speed_10m", "temperature_2m,wind_speed_10m,"}},
+			{"multiple commas", []string{"--hourly", "rain,snowfall,weather_"}, []string{"rain,snowfall,weather_code", "rain,snowfall,weather_code,"}},
+			{"inline flag", []string{"--daily=temperature_2m_max,sunrise"}, []string{"temperature_2m_max,sunrise", "temperature_2m_max,sunrise,"}},
 		} {
 			t.Run(shell+"/"+tt.name, func(t *testing.T) {
 				completion := cli.MakeCompletion(t.Context(), newCommand(nil), shell, tt.words, nil)
 				var got []string
 				for _, suggestion := range completion.Output {
 					got = append(got, suggestion.Text)
-					if suggestion.Note == "" {
+					if suggestion.Note == "" && !strings.HasSuffix(suggestion.Text, ",") {
 						t.Errorf("suggestion %q has no description", suggestion.Text)
 					}
 				}

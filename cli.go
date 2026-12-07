@@ -47,13 +47,25 @@ type (
 		cli.StringFlag
 		ValueCompletion
 	}
+	IntSliceFlag = struct {
+		cli.IntSliceFlag
+		ValueSliceCompletion
+	}
+	Float32SliceFlag = struct {
+		cli.Float32SliceFlag
+		ValueSliceCompletion
+	}
+	Float64SliceFlag = struct {
+		cli.Float64SliceFlag
+		ValueSliceCompletion
+	}
 	StringSliceFlag = struct {
 		cli.StringSliceFlag
-		ValueCompletion
+		ValueSliceCompletion
 	}
 	StringMapFlag = struct {
 		cli.StringMapFlag
-		ValueCompletion
+		ValueSliceCompletion
 	}
 	DurationFlag = struct {
 		cli.DurationFlag

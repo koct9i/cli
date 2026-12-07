@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"os/exec"
 
 	"github.com/urfave/cli/v3"
 )
@@ -134,7 +135,7 @@ func TestCompletionScriptsPreserveDebug(t *testing.T) {
 							t.Fatalf("install output %q does not mention %q", output.String(), scriptPath)
 						}
 					}
-					want := `"sand" completion`
+					want := `'sand' completion`
 					if debug {
 						want += " --debug"
 					}
@@ -1153,6 +1154,150 @@ func TestBashFlagWordBreaks(t *testing.T) {
 	}
 }
 
+func TestStringSliceFlagCompletion(t *testing.T) {
+	for _, shell := range []string{"bash", "fish", "zsh"} {
+		for _, tt := range []struct {
+			name      string
+			words     []string
+			separator string
+			disabled  bool
+			want      map[string]string
+		}{
+			{"empty", []string{"--tag", ""}, "", false, map[string]string{"alpha": "A", "beta": "B", "gamma": "G"}},
+			{"prefix", []string{"--tag", "b"}, "", false, map[string]string{"beta": "B", "beta,": ""}},
+			{"exact match", []string{"--tag", "beta"}, "", false, map[string]string{"beta": "B", "beta,": ""}},
+			{"comma", []string{"--tag", "alpha,b"}, "", false, map[string]string{"alpha,beta": "B", "alpha,beta,": ""}},
+			{"multiple commas", []string{"--tag", "alpha,beta,g"}, "", false, map[string]string{"alpha,beta,gamma": "G", "alpha,beta,gamma,": ""}},
+			{"trailing comma", []string{"--tag", "alpha,"}, "", false, map[string]string{"alpha,alpha": "A", "alpha,beta": "B", "alpha,gamma": "G"}},
+			{"inline", []string{"--tag=alpha,b"}, "", false, map[string]string{"alpha,beta": "B", "alpha,beta,": ""}},
+			{"alias", []string{"-t", "alpha,b"}, "", false, map[string]string{"alpha,beta": "B", "alpha,beta,": ""}},
+			{"repeated", []string{"--tag", "gamma", "--tag", "alpha,b"}, "", false, map[string]string{"alpha,beta": "B", "alpha,beta,": ""}},
+			{"unknown", []string{"--tag", "alpha,unknown"}, "", false, map[string]string{}},
+			{"custom separator", []string{"--tag", "alpha;b"}, ";", false, map[string]string{"alpha;beta": "B", "alpha;beta;": ""}},
+			{"multiple custom separators", []string{"--tag", "alpha;beta;g"}, ";", false, map[string]string{"alpha;beta;gamma": "G", "alpha;beta;gamma;": ""}},
+			{"multibyte separator", []string{"--tag", "alpha||b"}, "||", false, map[string]string{"alpha||beta": "B", "alpha||beta||": ""}},
+			{"adjacent separators", []string{"--tag", "alpha||||b"}, "||", false, map[string]string{"alpha||||beta": "B", "alpha||||beta||": ""}},
+			{"overlapping separators", []string{"--tag", "alpha|||b"}, "||", false, map[string]string{}},
+			{"comma with custom separator", []string{"--tag", "alpha,b"}, ";", false, map[string]string{}},
+			{"disabled separator", []string{"--tag", "alpha,b"}, "", true, map[string]string{}},
+			{"disabled custom separator", []string{"--tag", "alpha;b"}, ";", true, map[string]string{}},
+			{"prefix with disabled separator", []string{"--tag", "b"}, "", true, map[string]string{"beta": "B"}},
+		} {
+			t.Run(shell+"/"+tt.name, func(t *testing.T) {
+				root := &Command{
+					Name: "sand", SliceFlagSeparator: tt.separator, DisableSliceFlagSeparator: tt.disabled,
+					Flags: []Flag{&StringSliceFlag{
+						Name: "tag", Aliases: []string{"t"},
+						Suggestions: []Suggestion{{Text: "alpha", Note: "A"}, {Text: "beta", Note: "B"}, {Text: "gamma", Note: "G"}},
+					}},
+				}
+				completion := MakeCompletion(t.Context(), root, shell, tt.words, nil)
+				if !completionOutputMatches(completion.Output, tt.want) {
+					t.Fatalf("completion of %q = %v, want %v", tt.words, completion.Output, tt.want)
+				}
+				if strings.HasPrefix(tt.words[len(tt.words)-1], "--tag=") {
+					var reply strings.Builder
+					if err := completion.Reply(&reply); err != nil {
+						t.Fatal(err)
+					}
+					want := map[string]string{
+						"bash": "--tag=alpha,beta    (B)\n--tag=alpha,beta,\n",
+						"fish": "--tag=alpha,beta\tB\n--tag=alpha,beta,\t\n",
+						"zsh":  "--tag=alpha,beta:B\n--tag=alpha,beta,:\n",
+					}[shell]
+					if reply.String() != want {
+						t.Fatalf("reply = %q, want %q", reply.String(), want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestStringSliceFlagCompletionPreservesCallback(t *testing.T) {
+	flag := &StringSliceFlag{
+		Name: "tag", Suggestions: []Suggestion{{Text: "beta", Note: "B"}},
+		Completion: func(_ context.Context, completion *Completion) {
+			if completion.Input != "alpha,b" || completion.AddPrefix != "--tag=" {
+				t.Fatalf("callback input = %q, add prefix = %q", completion.Input, completion.AddPrefix)
+			}
+			completion.Suggest("alpha,bravo", "callback")
+		},
+	}
+	root := &Command{Name: "sand", Flags: []Flag{flag}}
+	completion := MakeCompletion(t.Context(), root, "fish", []string{"--tag=alpha,b"}, nil)
+	if completion.Input != "alpha,b" || !completionOutputMatches(completion.Output, map[string]string{"alpha,beta": "B", "alpha,bravo": "callback"}) {
+		t.Fatalf("completion input = %q, output = %v", completion.Input, completion.Output)
+	}
+}
+
+func TestSliceAndMapFlagCompletionSetsCompletedValues(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		newFlag   func() Flag
+		completed string
+		input     string
+		candidate string
+		wantValue any
+	}{
+		{
+			name: "int slice",
+			newFlag: func() Flag {
+				return &IntSliceFlag{Name: "value", SetForComplete: true, Suggestions: []Suggestion{{Text: "42", Note: "answer"}}}
+			},
+			completed: "1,2", input: "3,4", candidate: "3,42", wantValue: []int{1, 2},
+		},
+		{
+			name: "float32 slice",
+			newFlag: func() Flag {
+				return &Float32SliceFlag{Name: "value", SetForComplete: true, Suggestions: []Suggestion{{Text: "4.25", Note: "answer"}}}
+			},
+			completed: "1.25,2.5", input: "3.5,4", candidate: "3.5,4.25", wantValue: []float32{1.25, 2.5},
+		},
+		{
+			name: "float64 slice",
+			newFlag: func() Flag {
+				return &Float64SliceFlag{Name: "value", SetForComplete: true, Suggestions: []Suggestion{{Text: "4.125", Note: "answer"}}}
+			},
+			completed: "1.125,2.25", input: "3.5,4", candidate: "3.5,4.125", wantValue: []float64{1.125, 2.25},
+		},
+		{
+			name: "string slice",
+			newFlag: func() Flag {
+				return &StringSliceFlag{Name: "value", SetForComplete: true, Suggestions: []Suggestion{{Text: "four", Note: "answer"}}}
+			},
+			completed: "one,two", input: "three,f", candidate: "three,four", wantValue: []string{"one", "two"},
+		},
+		{
+			name: "string map",
+			newFlag: func() Flag {
+				return &StringMapFlag{Name: "value", SetForComplete: true, Suggestions: []Suggestion{{Text: "d=four", Note: "answer"}}}
+			},
+			completed: "a=one,b=two", input: "c=three,d=f", candidate: "c=three,d=four", wantValue: map[string]string{"a": "one", "b": "two"},
+		},
+	} {
+		for _, shell := range []string{"bash", "fish", "zsh"} {
+			for _, inline := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/inline=%t", tt.name, shell, inline), func(t *testing.T) {
+					flag := tt.newFlag()
+					root := &Command{Name: "sand", Flags: []Flag{flag}}
+					words := []string{"--value", tt.completed, "--value", tt.input}
+					if inline {
+						words = []string{"--value=" + tt.completed, "--value=" + tt.input}
+					}
+					completion := MakeCompletion(t.Context(), root, shell, words, nil)
+					if !completionOutputMatches(completion.Output, map[string]string{tt.candidate: "answer"}) {
+						t.Fatalf("completion of %q = %v, want %q", words, completion.Output, tt.candidate)
+					}
+					if !flag.IsSet() || !reflect.DeepEqual(flag.Get(), tt.wantValue) {
+						t.Fatalf("flag value = %v, set = %t; want completed values %v", flag.Get(), flag.IsSet(), tt.wantValue)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestValueCompletionPreservesFlagActions(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		name := "values"
@@ -1237,5 +1382,215 @@ func TestValueCompletionPreservesParsing(t *testing.T) {
 	}
 	if count != 7 || !slices.Equal(tags, []string{"first", "second"}) || !slices.Equal(values, []string{"one", "two"}) {
 		t.Fatalf("parsed values: count %d, tags %v, values %v", count, tags, values)
+	}
+}
+
+func TestInstalledCompletionScripts(t *testing.T) {
+	for _, shell := range []string{shellBash, shellFish, shellZsh} {
+		for _, command := range []string{"test-tool", "test_tool", "test.tool+v2"} {
+			for _, debug := range []bool{false, true} {
+				modes := []string{"source"}
+				if shell == shellZsh {
+					modes = append(modes, "autoload")
+				}
+				for _, mode := range modes {
+					t.Run(fmt.Sprintf("%s/%s/debug=%t/%s", shell, command, debug, mode), func(t *testing.T) {
+						shellPath, err := exec.LookPath(shell)
+						if err != nil {
+							t.Skipf("%s is not installed", shell)
+						}
+						dir := t.TempDir()
+						dataHome := filepath.Join(dir, "data")
+						t.Setenv("XDG_DATA_HOME", dataHome)
+						// Exercise shell quoting with a real executable path.
+						handler := filepath.Join(dir, "handler with\"$COMPLETION_TEST_COMMAND`\\(quotes)")
+						if err := os.WriteFile(handler, []byte(`#!/bin/sh
+printf '%s\000' "$@" > "$COMPLETION_TEST_ARGS"
+printf '%s' "$COMPLETION_TEST_REPLY"
+`), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						var installOutput bytes.Buffer
+						if err := doCompletionScript(&installOutput, shell, command, handler, true, debug); err != nil {
+							t.Fatal(err)
+						}
+						scriptPath, _, err := generateCompletionScript(shell, command, handler, debug)
+						if err != nil {
+							t.Fatal(err)
+						}
+						scriptPath = filepath.Join(dataHome, scriptPath)
+						if !strings.Contains(installOutput.String(), scriptPath) {
+							t.Fatalf("install output = %q, want path %q", installOutput.String(), scriptPath)
+						}
+						argsPath := filepath.Join(dir, "args")
+						reply := map[string]string{
+							shellBash: "first result\nsecond\\result\n",
+							shellFish: "first result\tFirst\nsecond-result\tSecond\n",
+							shellZsh:  "first result:First\nsecond\\\\result:Second\n",
+						}[shell]
+						var harness string
+						switch shell {
+						case shellBash:
+							harness = `
+source "$COMPLETION_TEST_SCRIPT"
+completion=$(complete -p -- "$COMPLETION_TEST_COMMAND")
+completion=${completion#* -F }
+completion=${completion%% *}
+COMP_WORDS=("$COMPLETION_TEST_COMMAND" "" "two words" --flag v "" ignored)
+COMP_CWORD=5
+"$completion"
+if (( ${#COMPREPLY[@]} )); then
+  printf '%s\n' "${COMPREPLY[@]}"
+fi
+`
+							if runtime.GOOS == "darwin" {
+								// macOS completions must work with the system Bash 3.2.
+								harness = "enable -n mapfile 2>/dev/null || :\n" + harness
+							}
+						case shellFish:
+							harness = `
+source "$COMPLETION_TEST_SCRIPT"
+complete -C "$COMPLETION_TEST_COMMAND '' 'two words' --flag v "
+`
+						case shellZsh:
+							harness = `
+if [[ "$COMPLETION_TEST_MODE" == autoload ]]; then
+  fpath=("${COMPLETION_TEST_SCRIPT:h}" $fpath)
+fi
+autoload -Uz compinit
+compinit -u -D
+if [[ "$COMPLETION_TEST_MODE" == source ]]; then
+  source "$COMPLETION_TEST_SCRIPT"
+fi
+_describe() { print -rl -- "${(@P)2}"; }
+_default() { print -r -- FALLBACK; }
+words=("$COMPLETION_TEST_COMMAND" "" "two words" --flag v "" ignored)
+CURRENT=6
+completion=${_comps[$COMPLETION_TEST_COMMAND]}
+"$completion"
+`
+						}
+						shellArgs := []string{"-c", harness}
+						if shell != shellFish {
+							shellArgs = append([]string{"-f"}, shellArgs...)
+						}
+						emptyDir := filepath.Join(dir, "empty")
+						if err := os.Mkdir(emptyDir, 0o700); err != nil {
+							t.Fatal(err)
+						}
+						for _, response := range []string{reply, ""} {
+							cmd := exec.CommandContext(t.Context(), shellPath, shellArgs...)
+							cmd.Dir = emptyDir // Keep Fish's file fallback empty.
+							cmd.Env = append(os.Environ(),
+								"COMPLETION_TEST_SCRIPT="+scriptPath,
+								"COMPLETION_TEST_COMMAND="+command,
+								"COMPLETION_TEST_ARGS="+argsPath,
+								"COMPLETION_TEST_REPLY="+response,
+								"COMPLETION_TEST_MODE="+mode,
+							)
+							output, err := cmd.CombinedOutput()
+							if err != nil {
+								t.Fatalf("loading installed script: %v\n%s", err, output)
+							}
+							wantOutput := response
+							if shell == shellZsh && response == "" {
+								wantOutput = "FALLBACK\n"
+							}
+							if string(output) != wantOutput {
+								t.Errorf("completion output = %q, want %q", output, wantOutput)
+							}
+						}
+						args, err := os.ReadFile(argsPath)
+						if err != nil {
+							t.Fatal(err)
+						}
+						wantArgs := []string{"completion"}
+						if debug {
+							wantArgs = append(wantArgs, "--debug")
+						}
+						wantArgs = append(wantArgs, "--complete", shell, "--", "", "two words", "--flag", "v", "")
+						if got := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00"); !reflect.DeepEqual(got, wantArgs) {
+							t.Errorf("handler args = %q, want %q", got, wantArgs)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestCompletionInstallDefaultDataHome(t *testing.T) {
+	for _, tt := range []struct{ shell, path string }{
+		{shellBash, "bash-completion/completions/test-tool"},
+		{shellFish, "fish/vendor_completions.d/test-tool.fish"},
+		{shellZsh, "zsh/site-functions/_test-tool"},
+	} {
+		t.Run(tt.shell, func(t *testing.T) {
+			homeDir := t.TempDir()
+			t.Setenv("HOME", homeDir)
+			t.Setenv("USERPROFILE", homeDir)
+			t.Setenv("XDG_DATA_HOME", "")
+			var output bytes.Buffer
+			if err := doCompletionScript(&output, tt.shell, "test-tool", "handler", true, false); err != nil {
+				t.Fatal(err)
+			}
+			scriptPath := filepath.Join(homeDir, ".local", "share", filepath.FromSlash(tt.path))
+			if data, err := os.ReadFile(scriptPath); err != nil || len(data) == 0 {
+				t.Fatalf("default installation at %q: %q, %v", scriptPath, data, err)
+			}
+		})
+	}
+}
+
+func TestFishCompletionCurrentToken(t *testing.T) {
+	fishPath, err := exec.LookPath(shellFish)
+	if err != nil {
+		t.Skip("fish is not installed")
+	}
+	for _, tt := range []struct{ token, want string }{
+		{"", ""},
+		{"plain", "plain"},
+		{`two\ words`, "two words"},
+		{`"two words`, "two words"},
+		{`'two words`, "two words"},
+		{`--value=two\ words`, "--value=two words"},
+	} {
+		t.Run(tt.token, func(t *testing.T) {
+			dir := t.TempDir()
+			handler := filepath.Join(dir, "handler")
+			if err := os.WriteFile(handler, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\" > \"$COMPLETION_TEST_ARGS\"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, script, err := generateCompletionScript(shellFish, "test-tool", handler, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scriptPath := filepath.Join(dir, "completion.fish")
+			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			argsPath := filepath.Join(dir, "args")
+			cmd := exec.CommandContext(t.Context(), fishPath, "-c", `
+source "$COMPLETION_TEST_SCRIPT"; or exit
+complete -C "test-tool --flag $COMPLETION_TEST_TOKEN" >/dev/null
+exit 0
+`)
+			cmd.Env = append(os.Environ(),
+				"COMPLETION_TEST_SCRIPT="+scriptPath,
+				"COMPLETION_TEST_TOKEN="+tt.token,
+				"COMPLETION_TEST_ARGS="+argsPath,
+			)
+			if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
+				t.Fatalf("fish completion: %v\n%s", err, output)
+			}
+			args, err := os.ReadFile(argsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantArgs := []string{"completion", "--complete", "fish", "--", "--flag", tt.want}
+			if got := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00"); !reflect.DeepEqual(got, wantArgs) {
+				t.Fatalf("handler args = %q, want %q", got, wantArgs)
+			}
+		})
 	}
 }
