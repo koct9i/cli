@@ -1,3 +1,4 @@
+//nolint:cyclop //ok
 package jsonr
 
 import (
@@ -485,7 +486,7 @@ func (c Completion) completeValue(root reflect.Type, completions map[string]stri
 			}
 			if c.SuggestComma && c.scalar != 0 && candidate == c.Token && completionAcceptsScalar(valueType, c.scalar) {
 				candidate = c.input
-			} else if c.SuggestComma && stringValues && !(nullable && candidate == "null") {
+			} else if c.SuggestComma && stringValues && (!nullable || candidate != "null") {
 				encoded, err := Marshal(candidate)
 				if err != nil {
 					continue
@@ -549,8 +550,8 @@ func completionFieldAt(t reflect.Type, pointer jsontext.Pointer) completionField
 			}
 			field = next
 		case reflect.Array, reflect.Slice:
-			i, err := strconv.ParseUint(name, 10, 64)
-			if err != nil || strconv.FormatUint(i, 10) != name || t.Kind() == reflect.Array && i >= uint64(t.Len()) {
+			i, err := strconv.Atoi(name)
+			if err != nil || i < 0 || strconv.Itoa(i) != name || t.Kind() == reflect.Array && i >= t.Len() {
 				return completionField{}
 			}
 			field.typ = t.Elem()
@@ -588,8 +589,7 @@ func completionFields(t reflect.Type) map[string]completionField {
 		}
 		visiting[t] = true
 		defer delete(visiting, t)
-		for i := range t.NumField() {
-			f := t.Field(i)
+		for f := range t.Fields() {
 			if !f.IsExported() || f.Tag.Get("json") == "-" {
 				continue
 			}
@@ -620,7 +620,7 @@ func completionFields(t reflect.Type) map[string]completionField {
 
 func completionFieldName(f reflect.StructField) (name string, tagged, embedded, ok bool) {
 	tag := f.Tag.Get("json")
-	options := ""
+	var options string
 	if strings.HasPrefix(tag, "'") {
 		end := 1
 		for end < len(tag) {

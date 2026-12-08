@@ -130,7 +130,7 @@ type JSONArguments[T any] struct {
 	UsageText   string       `json:"usageText"`
 	Options     json.Options `json:"-"`
 	// SuggestComma offers continuous JSON completion with commas and closers.
-	SuggestComma bool `json:"suggest_comma,omitempty"`
+	SuggestComma bool `json:"suggestComma,omitempty"`
 
 	value *T
 }

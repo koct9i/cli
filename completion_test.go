@@ -7,13 +7,13 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"os/exec"
 
 	"github.com/urfave/cli/v3"
 )
@@ -1403,6 +1403,7 @@ func TestInstalledCompletionScripts(t *testing.T) {
 						dataHome := filepath.Join(dir, "data")
 						t.Setenv("XDG_DATA_HOME", dataHome)
 						// Exercise shell quoting with a real executable path.
+						//nolint:gocritic //backslack
 						handler := filepath.Join(dir, "handler with\"$COMPLETION_TEST_COMMAND`\\(quotes)")
 						if err := os.WriteFile(handler, []byte(`#!/bin/sh
 printf '%s\000' "$@" > "$COMPLETION_TEST_ARGS"

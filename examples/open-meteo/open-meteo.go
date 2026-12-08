@@ -1,3 +1,4 @@
+//nolint:goconst //ok
 package main
 
 import (
@@ -215,7 +216,7 @@ func (r ForecastRequest) query() url.Values {
 
 func (r ForecastRequest) execute(ctx context.Context, client *http.Client) (any, error) {
 	endpoint := "https://api.open-meteo.com/v1/forecast?" + r.query().Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, err
 	}

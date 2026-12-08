@@ -26,6 +26,7 @@ package jsonr
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 
 	"encoding/json/jsontext"
@@ -116,7 +117,7 @@ func (w *RelaxedWriter) Write(p []byte) (int, error) {
 }
 
 // appendString consumes the current string and returns the remaining input.
-func (w *RelaxedWriter) appendString(out, p []byte) ([]byte, []byte) {
+func (w *RelaxedWriter) appendString(out, p []byte) (res, rem []byte) {
 	for i, c := range p {
 		if w.escaped {
 			w.escaped = false
@@ -217,7 +218,7 @@ func (r *RelaxedReader) Read(p []byte) (int, error) {
 		if r.err != nil && r.wrap == '?' {
 			r.wrap = 0
 		}
-		if r.err == io.EOF {
+		if errors.Is(r.err, io.EOF) {
 			if r.outOffset == 0 && r.wrap != 0 {
 				r.emit(r.wrap)
 			}
@@ -240,19 +241,19 @@ func (r *RelaxedReader) Read(p []byte) (int, error) {
 }
 
 func (r *RelaxedReader) SourceError(err error) error {
-	switch e := err.(type) {
-	case *jsontext.SyntacticError:
-		copy := *e
-		copy.ByteOffset = r.sourceOffset(copy.ByteOffset)
-		return &copy
-	case *json.SemanticError:
-		copy := *e
-		copy.ByteOffset = r.sourceOffset(copy.ByteOffset)
-		copy.Err = r.SourceError(e.Err)
-		return &copy
-	default:
-		return err
+	// Semantic errors may wrap syntax errors; preserve their details first.
+	if e, ok := errors.AsType[*json.SemanticError](err); ok {
+		res := *e
+		res.ByteOffset = r.sourceOffset(res.ByteOffset)
+		res.Err = r.SourceError(e.Err)
+		return &res
 	}
+	if e, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+		res := *e
+		res.ByteOffset = r.sourceOffset(res.ByteOffset)
+		return &res
+	}
+	return err
 }
 
 func (r *RelaxedReader) sourceOffset(offset int64) int64 {
@@ -436,21 +437,21 @@ func (r *RelaxedReader) comma() error {
 	r.emit(',')
 	for {
 		ok, err := r.trivia()
-		if err != nil && err != io.EOF {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
-		if !ok || err == io.EOF {
+		if !ok || errors.Is(err, io.EOF) {
 			break
 		}
 	}
 	next, err := r.peek()
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 	switch r.last {
 	case 0, '{', '[', ':', ',':
 	default:
-		if next == '}' || next == ']' || err == io.EOF && (r.wrap == '[' || r.wrap == '{') {
+		if next == '}' || next == ']' || errors.Is(err, io.EOF) && (r.wrap == '[' || r.wrap == '{') {
 			r.buf[0] = ' '
 		}
 	}
@@ -464,11 +465,11 @@ func (r *RelaxedReader) string(quote byte) error {
 		if err != nil {
 			return err
 		}
-		switch {
-		case c == quote:
+		switch c {
+		case quote:
 			r.emit('"')
 			return nil
-		case c == '\\':
+		case '\\':
 			next, err := r.readByte()
 			if err != nil {
 				r.emit('\\')
@@ -478,7 +479,10 @@ func (r *RelaxedReader) string(quote byte) error {
 				// A backslash continues the string across a physical line ending.
 				if next == '\r' {
 					if c, err := r.peek(); err == nil && c == '\n' {
-						r.readByte() // Treat CRLF as one line ending.
+						// Treat CRLF as one line ending.
+						if _, err := r.readByte(); err != nil {
+							return err
+						}
 					}
 				}
 				continue
@@ -488,7 +492,7 @@ func (r *RelaxedReader) string(quote byte) error {
 			} else {
 				r.emit('\\', next)
 			}
-		case c == '"': // An unescaped double quote inside another quote style.
+		case '"': // An unescaped double quote inside another quote style.
 			r.emit('\\')
 			r.emit('"')
 		default:
@@ -592,22 +596,28 @@ func (r *RelaxedReader) trivia() (bool, error) {
 	}
 	switch {
 	case isSpace(c):
-		r.readByte()
+		if _, err := r.readByte(); err != nil {
+			return false, err
+		}
 	case c == '/':
 		prefix, peekErr := r.in.Peek(2)
 		if peekErr != nil {
-			if peekErr == io.EOF {
+			if errors.Is(peekErr, io.EOF) {
 				return false, nil // A lone slash is a bare string.
 			}
 			return false, peekErr
 		}
 		switch prefix[1] {
 		case '/':
-			r.in.Discard(2)
+			if _, err := r.in.Discard(2); err != nil {
+				return false, err
+			}
 			r.inOffset += 2 // already peeked
 			err = r.lineComment()
 		case '*':
-			r.in.Discard(2)
+			if _, err := r.in.Discard(2); err != nil {
+				return false, err
+			}
 			r.inOffset += 2 // already peeked
 			r.inComment = true
 			start := len(r.buf)
@@ -617,7 +627,7 @@ func (r *RelaxedReader) trivia() (bool, error) {
 				c, err := r.readByte()
 				if err != nil {
 					// Leave an unfinished comment for jsontext to reject.
-					if err == io.EOF {
+					if errors.Is(err, io.EOF) {
 						b := r.buf[start:]
 						r.buf = r.buf[:start]
 						r.emit(b...)
@@ -651,7 +661,7 @@ func (r *RelaxedReader) lineComment() error {
 	r.inComment = true
 	for {
 		c, err := r.readByte()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {

@@ -1,14 +1,30 @@
+// Package humanize parses and formats byte sizes and provides encoding/json/v2
+// marshalers and unmarshalers for sizes and durations.
+// Sizes support SI and binary prefixes; durations use Go's duration syntax.
 package humanize
 
 import (
-	"encoding/json/v2"
 	"fmt"
 	"math"
 	"math/bits"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"encoding/json/v2"
 )
+
+type Size uint64
+
+func (s Size) String() string {
+	return FormatSize(uint64(s))
+}
+
+type SSize int64
+
+func (s SSize) String() string {
+	return FormatSSize(int64(s))
+}
 
 type sizeInteger interface {
 	~int | ~int8 | ~int16 | ~int32 | ~int64 |
@@ -120,7 +136,7 @@ func ParseSize(s string, bitSize int) (uint64, error) {
 		value *= math.Pow(base, float64(exponent))
 	}
 	if value >= math.Ldexp(1, bitSize) {
-		return 0, strconv.ErrRange
+		return uint64(1) << bitSize, strconv.ErrRange
 	}
 	return uint64(value), nil
 }
@@ -132,25 +148,29 @@ func ParseSSize(s string, bitSize int) (int64, error) {
 	if bitSize == 0 {
 		bitSize = strconv.IntSize
 	}
+	if bitSize < 0 || bitSize > 64 {
+		return 0, fmt.Errorf("invalid bit size %d", bitSize)
+	}
 	input, negative := strings.CutPrefix(s, "-")
 	if !negative {
 		input = strings.TrimPrefix(input, "+")
 	}
+	limit := uint64(1) << (bitSize - 1)
 	n, err := ParseSize(input, bitSize)
 	if err != nil {
-		return 0, err
+		return int64(min(n, limit-1)), err // #nosec G115
 	}
-	limit := uint64(1) << (bitSize - 1)
-	if !negative {
-		limit--
+	if !negative && n >= limit {
+		return int64(limit - 1), strconv.ErrRange // #nosec G115
 	}
-	if n > limit {
-		return 0, strconv.ErrRange
+	if negative && n > limit {
+		return -int64(limit), strconv.ErrRange // #nosec G115
 	}
+	value := int64(n) // #nosec G115
 	if negative {
-		return -int64(n), nil
+		value = -value
 	}
-	return int64(n), nil
+	return value, nil
 }
 
 func FormatSize(n uint64) string {
@@ -178,7 +198,7 @@ func FormatSize(n uint64) string {
 // FormatSSize formats a signed byte size using the same notation as FormatSize.
 func FormatSSize(n int64) string {
 	if n < 0 {
-		return "-" + FormatSize(-uint64(n))
+		return "-" + FormatSize(-uint64(n)) // #nosec G115
 	}
 	return FormatSize(uint64(n))
 }

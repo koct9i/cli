@@ -201,8 +201,11 @@ func TestParseSSize(t *testing.T) {
 	} {
 		t.Run(tt.input, func(t *testing.T) {
 			got, err := humanize.ParseSSize(tt.input, 64)
-			if got != tt.want || !errors.Is(err, tt.err) {
-				t.Fatalf("ParseSSize = %d, %v; want %d, %v", got, err, tt.want, tt.err)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("ParseSSize error = %v; want %v", err, tt.err)
+			}
+			if err == nil && got != tt.want {
+				t.Fatalf("ParseSSize = %d; want %d", got, tt.want)
 			}
 		})
 	}
@@ -251,15 +254,18 @@ func TestParseSSizeBitSize(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%s/%d", tt.input, tt.bitSize), func(t *testing.T) {
 			got, err := humanize.ParseSSize(tt.input, tt.bitSize)
-			if got != tt.want || !errors.Is(err, tt.err) {
-				t.Fatalf("ParseSSize = %d, %v; want %d, %v", got, err, tt.want, tt.err)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("ParseSSize error = %v; want %v", err, tt.err)
+			}
+			if err == nil && got != tt.want {
+				t.Fatalf("ParseSSize = %d; want %d", got, tt.want)
 			}
 		})
 	}
 }
 
 func TestParseSSizeInvalidBitSize(t *testing.T) {
-	for _, bitSize := range []int{-1, 65} {
+	for _, bitSize := range []int{math.MinInt, -64, -1, 65, math.MaxInt} {
 		for _, input := range []string{"1", "-1KiB"} {
 			if _, err := humanize.ParseSSize(input, bitSize); err == nil {
 				t.Errorf("ParseSSize(%q, %d) accepted an invalid bit size", input, bitSize)

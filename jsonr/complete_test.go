@@ -304,6 +304,7 @@ func TestCompletionFieldsTags(t *testing.T) {
 	}
 	type config struct {
 		Embedded
+
 		Extra    Extra  `json:",embed"`
 		Override int    `json:"promoted" help:"Direct field"`
 		Name     string `json:"name,omitempty" help:"Service name"`
@@ -312,7 +313,7 @@ func TestCompletionFieldsTags(t *testing.T) {
 		Reserved string `json:"true" help:"Reserved name"`
 		Comma    string `json:"'a,b',omitempty" help:"Comma in name"`
 		Ignored  string `json:"-" help:"Hidden"`
-		private  string
+		private  string //nolint:unused //ok
 	}
 	want := map[string]string{
 		"promoted:":    "Direct field /promoted",
@@ -471,6 +472,10 @@ func TestCompletionValues(t *testing.T) {
 		{name: "unknown field", root: config{}, pointer: "/missing"},
 		{name: "array bounds", root: config{}, pointer: "/servers/1"},
 		{name: "noncanonical index", root: config{}, pointer: "/slice/01"},
+		{name: "negative slice index", root: config{}, pointer: "/slice/-1"},
+		{name: "overflowing slice index", root: config{}, pointer: "/slice/18446744073709551615"},
+		{name: "negative array index", root: config{}, pointer: "/servers/-1"},
+		{name: "overflowing array index", root: config{}, pointer: "/servers/18446744073709551615"},
 		{name: "invalid pointer", root: config{}, pointer: "invalid"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

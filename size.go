@@ -1,3 +1,4 @@
+//nolint:unused //sizeCompletion
 package cli
 
 import (

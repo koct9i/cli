@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -391,7 +392,7 @@ func TestRelaxedReaderWrap(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("got %#v, want %#v", got, want)
 			}
-			if n, err := r.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+			if n, err := r.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
 				t.Fatalf("Read after EOF = %d, %v", n, err)
 			}
 			// Exercise both input and output boundaries while detecting the first token.
@@ -652,6 +653,39 @@ func TestSourceErrorOffsets(t *testing.T) {
 		if !errors.As(err, &syntax) || syntax.ByteOffset != want {
 			t.Errorf("input %q: got %v; want syntax error at source byte %d", input, err, want)
 		}
+	}
+}
+
+func TestSourceErrorWrapped(t *testing.T) {
+	input := "/* leading */ {value:[1 \x01]}"
+	r := NewRelaxedReader(strings.NewReader(input))
+	err := json.UnmarshalRead(r, new(any))
+	syntax, ok := errors.AsType[*jsontext.SyntacticError](err)
+	if !ok {
+		t.Fatalf("got %v, want a syntax error", err)
+	}
+	originalOffset := syntax.ByteOffset
+	semantic := &json.SemanticError{
+		ByteOffset:  originalOffset,
+		JSONPointer: "/value",
+		GoType:      reflect.TypeFor[[]int](),
+		Err:         fmt.Errorf("syntax: %w", syntax),
+	}
+	err = r.SourceError(fmt.Errorf("decode: %w", semantic))
+	mappedSemantic, ok := errors.AsType[*json.SemanticError](err)
+	if !ok {
+		t.Fatalf("got %v, want a semantic error", err)
+	}
+	if mappedSemantic.JSONPointer != semantic.JSONPointer || mappedSemantic.GoType != semantic.GoType {
+		t.Fatalf("semantic error details changed: got %+v, want %+v", mappedSemantic, semantic)
+	}
+	wantOffset := int64(strings.IndexByte(input, '\x01'))
+	mappedSyntax, ok := errors.AsType[*jsontext.SyntacticError](mappedSemantic.Err)
+	if !ok || mappedSyntax.ByteOffset != wantOffset || mappedSemantic.ByteOffset != wantOffset {
+		t.Fatalf("got %v, want syntax and semantic errors at source byte %d", err, wantOffset)
+	}
+	if syntax.ByteOffset != originalOffset || semantic.ByteOffset != originalOffset {
+		t.Fatal("SourceError modified the original errors")
 	}
 }
 

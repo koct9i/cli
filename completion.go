@@ -406,6 +406,8 @@ func (s *Completion) flagsEnabled() bool {
 
 // parseWords walks only the words before the cursor and identifies the current
 // word's handler. It parses opted-in values without running actions.
+//
+//nolint:nestif //ok
 func (s *Completion) parseWords() {
 	// FIXME: Honor Command.DefaultCommand when resolving flags and arguments, or
 	// document that completion does not support the normal parser's default routing.

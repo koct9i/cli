@@ -11,6 +11,8 @@ var (
 		SizeMarshalFunc[uint](),
 		SizeMarshalFunc[int64](),
 		SizeMarshalFunc[uint64](),
+		SizeMarshalFunc[Size](),
+		SizeMarshalFunc[SSize](),
 		DurationMarshalFunc(),
 	)
 
@@ -19,6 +21,8 @@ var (
 		SizeUnmarshalFunc[uint](),
 		SizeUnmarshalFunc[int64](),
 		SizeUnmarshalFunc[uint64](),
+		SizeUnmarshalFunc[Size](),
+		SizeUnmarshalFunc[SSize](),
 		DurationUnmarshalFunc(),
 	)
 

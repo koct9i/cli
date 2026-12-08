@@ -1,3 +1,4 @@
+// Package cli extends urfave/cli with human-friendly formats and shell completion.
 package cli
 
 import (

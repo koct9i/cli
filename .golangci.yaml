@@ -1,0 +1,203 @@
+# yaml-language-server: $schema=https://golangci-lint.run/jsonschema/golangci.jsonschema.json
+# https://golangci-lint.run/docs/configuration/file/
+
+version: "2"
+
+run:
+  timeout: 5m
+  allow-serial-runners: true # Queue concurrent runs on the cache lock.
+
+issues:
+  # Show every finding, including repeated ones.
+  max-same-issues: 0
+  max-issues-per-linter: 0
+
+formatters:
+  enable:
+    - gofmt # Add gofmt -s simplifications to goimports formatting.
+    - goimports # Sort imports and add or remove them as needed.
+
+linters:
+  default: none # Keep the enabled set explicit across golangci-lint upgrades.
+  enable:
+    # Bugs and error handling.
+    - asasalint # Catch []any passed as a single variadic argument.
+    - asciicheck # Keep identifiers ASCII to avoid lookalike names.
+    - bidichk # Reject misleading Unicode direction controls.
+    - bodyclose # Ensure HTTP response bodies are closed.
+    - canonicalheader # Use canonical HTTP header names.
+    - containedctx # Keep context.Context out of struct fields.
+    - contextcheck # Preserve context inheritance across calls.
+    - durationcheck # Catch accidental multiplication of two durations.
+    - errcheck # Require handling returned errors.
+    - errname # Use Err prefixes and Error suffixes for error names.
+    - errorlint # Handle wrapped errors with errors.Is and errors.As.
+    - fatcontext # Catch nested context creation in loops and closures.
+    - gocheckcompilerdirectives # Validate //go: compiler directives.
+    - gochecknoinits # Keep library initialization explicit.
+    - gosec # Catch common security mistakes.
+    - gosmopolitan # Catch assumptions that hinder localization.
+    - govet # Catch suspicious constructs and malformed printf calls.
+    - iface # Catch redundant or misused interfaces.
+    - ineffassign # Catch assignments whose values are never used.
+    - makezero # Catch nonempty slices mistakenly built with append.
+    - musttag # Require field tags on serialized structs.
+    - nilnesserr # Catch mismatched nil-error returns; includes nilerr.
+    - nilnil # Flag ambiguous (nil, nil) results from error-returning functions.
+    - noctx # Require context-aware HTTP requests.
+    - nosprintfhostport # Use net.JoinHostPort to handle IPv6 correctly.
+    - predeclared # Avoid shadowing Go's built-in identifiers.
+    - reassign # Protect package variables from reassignment.
+    - staticcheck # Catch common bugs and API misuse.
+    - unused # Remove unused declarations.
+    - wastedassign # Catch assignments overwritten before use.
+
+    # Style, complexity, and modernization.
+    - copyloopvar # Remove obsolete loop-variable copies.
+    - cyclop # Limit function and package branching complexity.
+    - decorder # Keep declarations grouped and ordered.
+    - dogsled # Avoid assignments with too many blank identifiers.
+    - dupword # Catch repeated words in comments.
+    - embeddedstructfieldcheck # Keep embedded fields first and separated.
+    - exptostd # Prefer standard APIs over golang.org/x/exp.
+    - goconst # Extract repeated strings into constants.
+    - gocritic # Catch additional bug, performance, and style issues.
+    - godoclint # Check documentation structure and conventions.
+    - gomoddirectives # Check go.mod directives for unintended changes.
+    - goprintffuncname # Give printf-style functions an f suffix.
+    - grouper # Keep declarations and imports consistently grouped.
+    - inamedparam # Name interface method parameters.
+    - interfacebloat # Limit interface method counts.
+    - intrange # Use integer ranges for simple counting loops.
+    - iotamixing # Keep iota and explicit constants in separate groups.
+    - maintidx # Flag functions with low maintainability scores.
+    - mirror # Avoid conversions when matching bytes or strings APIs exist.
+    - misspell # Catch spelling mistakes in comments.
+    - modernize # Use simpler modern Go syntax and library APIs.
+    - nakedret # Limit bare returns to short functions.
+    - nestif # Flag deeply nested conditionals.
+    - nolintlint # Keep lint suppressions specific and explained.
+    - perfsprint # Replace formatting calls with simpler, faster operations.
+    - prealloc # Find slice allocations to review with benchmarks.
+    - recvcheck # Keep pointer and value receivers consistent.
+    - sloglint # Keep log/slog calls consistent.
+    - tagliatelle # Keep JSON field names in snake_case.
+    - unconvert # Remove redundant type conversions.
+    - usestdlibvars # Reuse standard library constants and variables.
+    - whitespace # Remove unnecessary leading and trailing blank lines.
+
+    # Tests and examples.
+    - testableexamples # Give examples expected output so go test runs them.
+    - thelper # Mark test helpers with t.Helper for useful failure locations.
+    - tparallel # Catch incorrect t.Parallel usage in subtests.
+    - usetesting # Prefer testing helpers such as t.Context and t.TempDir.
+
+    # Optional candidates; review findings before enabling.
+    # - exhaustive # Catch missing enum cases; review partial parser switches.
+    # - wrapcheck # Add context to errors crossing package boundaries.
+    # - tagalign # Align struct tags and keep their order consistent.
+    # - paralleltest # Require parallel tests after reviewing shared state.
+
+  # https://golangci-lint.run/docs/linters/configuration/
+  settings:
+    cyclop:
+      # Allow branch-heavy parsers while catching complexity outliers.
+      max-complexity: 50
+      package-average: 20.0
+    dupword:
+      comments-only: true # Shell scripts and parser fixtures contain repeated words.
+    errcheck:
+      verbose: true
+      check-blank: true # Catch explicit error discards too.
+      check-type-assertions: true # Require checked type assertions.
+      exclude-functions:
+        - (io.ReadCloser).Close # Allow ignoring response-body cleanup errors.
+    gocritic:
+      enable-all: true
+      disabled-checks:
+        - appendCombine # Keep separate appends for distinct logical steps.
+        - ifElseChain # Allow readable conditional chains.
+        - importShadow # Allow local names that match package names.
+        - paramTypeCombine # Allow explicit types for each parameter.
+      settings:
+        hugeParam:
+          sizeThreshold: 4096 # Allow small values to be passed by value.
+        rangeValCopy:
+          sizeThreshold: 4096 # Allow small range-value copies.
+    interfacebloat:
+      max: 16
+    maintidx:
+      under: 10 # Report only the least maintainable functions.
+    modernize:
+      disable:
+        - forvar # Covered by copyloopvar.
+        - rangeint # Keep intrange's existing nolint directives effective.
+    musttag:
+      # Extend built-in checks to JSON v2 and our wrappers.
+      functions:
+        - name: encoding/json/v2.Marshal
+          tag: json
+          arg-pos: 0
+        - name: encoding/json/v2.MarshalWrite
+          tag: json
+          arg-pos: 1
+        - name: encoding/json/v2.MarshalEncode
+          tag: json
+          arg-pos: 1
+        - name: encoding/json/v2.Unmarshal
+          tag: json
+          arg-pos: 1
+        - name: encoding/json/v2.UnmarshalRead
+          tag: json
+          arg-pos: 1
+        - name: encoding/json/v2.UnmarshalDecode
+          tag: json
+          arg-pos: 1
+        - name: github.com/koct9i/cli/jsonr.Marshal
+          tag: json
+          arg-pos: 0
+        - name: github.com/koct9i/cli/jsonr.Unmarshal
+          tag: json
+          arg-pos: 1
+        - name: (*github.com/koct9i/cli/jsonr.Encoder).Encode
+          tag: json
+          arg-pos: 0
+        - name: (*github.com/koct9i/cli/jsonr.Decoder).Decode
+          tag: json
+          arg-pos: 0
+    nakedret:
+      max-func-lines: 10 # Keep named results easy to track.
+    nestif:
+      min-complexity: 10 # Allow routine parser nesting.
+    nolintlint:
+      require-explanation: true # Document why each suppression is needed.
+      require-specific: true # Avoid suppressing unrelated checks.
+    staticcheck:
+      checks:
+        - "all"
+    tagliatelle:
+      case:
+        use-field-name: true
+        rules:
+          json: goCamel
+        overrides:
+          - pkg: examples
+            use-field-name: true
+            rules:
+              json: snake
+
+  # https://golangci-lint.run/docs/linters/false-positives/
+  exclusions:
+    warn-unused: true # Flag stale exclusions as the code evolves.
+    rules:
+      - path: '_test\.go$'
+        linters:
+          - contextcheck
+          - fatcontext
+          - goconst
+          - gosmopolitan
+          - gosec
+          - musttag
+          - noctx
+          - prealloc
+          - tagliatelle
