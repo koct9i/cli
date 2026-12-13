@@ -266,7 +266,9 @@ func newCommand(client *http.Client) *cli.Command {
 		ArgsUsage: "[request JSON ...]",
 		Description: "Defaults to the current temperature and precipitation in Amsterdam. Pass request fields as relaxed JSON.\n" +
 			"JSON fields override flags; omitted fields keep their flag values or defaults.",
+		HideHelp: true,
 		Flags: []cli.Flag{
+			&cli.HelpFlag,
 			&cli.Float64Flag{
 				Name:        "latitude",
 				Aliases:     []string{"lat"},

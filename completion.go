@@ -20,10 +20,15 @@ import (
 )
 
 const (
-	shellBash = "bash"
-	shellFish = "fish"
-	shellZsh  = "zsh"
+	shellBash  = "bash"
+	shellBash3 = "bash3"
+	shellFish  = "fish"
+	shellZsh   = "zsh"
 )
+
+func isBash(shell string) bool {
+	return shell == shellBash || shell == shellBash3
+}
 
 type CompleteFunc func(context.Context, *Completion)
 
@@ -214,6 +219,7 @@ func (s *Completion) Debug(format string, a ...any) {
 }
 
 // Reply applies AddPrefix/CutPrefix and shell quoting to completion suggestions.
+// On success, it returns an ExitCoder with exit code 0.
 func (s *Completion) Reply(w io.Writer) error {
 	// FIXME: Normalize multiline notes and escape or reject embedded newlines in
 	// candidate text and Fish field tabs. Writing them verbatim turns one candidate
@@ -226,7 +232,7 @@ func (s *Completion) Reply(w io.Writer) error {
 	// Duplicate "true" suggestions with different notes can make Readline insert
 	// the shared description prefix, such as "true   (", into the command line.
 	width, count := 0, 0
-	if s.Shell == shellBash {
+	if isBash(s.Shell) {
 		for _, value := range s.Output {
 			if suggest, ok := s.formatReply(value.Text); ok {
 				width = max(width, len(suggest))
@@ -244,7 +250,7 @@ func (s *Completion) Reply(w io.Writer) error {
 		var err error
 		note := value.Note
 		switch {
-		case s.Shell == shellBash && note != "" && count > 1:
+		case isBash(s.Shell) && note != "" && count > 1:
 			// Add description if have many suggestions, only common prefix will be used.
 			_, err = fmt.Fprintf(buffer, "%*s (%s)\n", -width-2, text, note)
 		case s.Shell == shellFish:
@@ -266,7 +272,7 @@ func (s *Completion) Reply(w io.Writer) error {
 		return err
 	}
 
-	return nil
+	return Exit("", 0)
 }
 
 // formatReply applies the replacement prefixes and adjusts escapes outside strings.
@@ -278,10 +284,10 @@ func (s *Completion) formatReply(text string) (string, bool) {
 	if !ok {
 		return text, false
 	}
-	if s.Shell != shellBash && s.Shell != shellFish && s.Shell != shellZsh {
+	if s.Shell != shellBash && s.Shell != shellBash3 && s.Shell != shellFish && s.Shell != shellZsh {
 		return text, true
 	}
-	bash := s.Shell == shellBash
+	bash := isBash(s.Shell)
 	var out strings.Builder
 	var quote byte
 	start := 0
@@ -360,7 +366,7 @@ func completeCommands(_ context.Context, completion *Completion) {
 
 // fixupOutput adds the input value when Bash would lose the entered text.
 func (s *Completion) fixupOutput() {
-	if s.Shell != shellBash {
+	if !isBash(s.Shell) {
 		return
 	}
 	input := strings.TrimPrefix(s.AddPrefix+s.Input, s.CutPrefix)
@@ -519,7 +525,7 @@ func (s *Completion) parseWords() {
 // joinBashFlagValue restores punctuation-split JSON values without joining the
 // next shell argument. CutPrefix preserves the text outside Bash's replacement span.
 func (s *Completion) joinBashFlagValue(start int, breaks string) {
-	if s.Shell != shellBash || start >= len(s.Words) {
+	if !isBash(s.Shell) || start >= len(s.Words) {
 		return
 	}
 	isBreak := func(word string) bool { return word != "" && strings.Trim(word, breaks) == "" }
@@ -707,7 +713,7 @@ func argumentMax(argument Argument) int {
 // both words lets JSON completion suggest ":{"; setting CutPrefix to ":" makes
 // Reply send only "{" to Bash, which already preserves the typed colon.
 func (s *Completion) normalizeWords() {
-	if s.Shell != shellBash {
+	if !isBash(s.Shell) {
 		return
 	}
 	words := s.Words
@@ -749,17 +755,30 @@ func makeName(s string) string {
 
 // generateCompletionScript returns a path relative to XDG_DATA_HOME and its contents.
 // command is the completed executable; handler is the executable serving requests.
-// Neither command nor handler may contain a single quote.
+// It rejects command or handler names containing a single quote.
 //
 // Completion of "command [args...]" calls "handler completion [--debug] --complete shell -- [args...]".
 func generateCompletionScript(shell, command, handler string, debug bool) (scriptPath string, script string, err error) {
+	if !filepath.IsAbs(handler) && filepath.Base(handler) != handler {
+		absolute, err := filepath.Abs(handler)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to resolve completion handler path: %w", err)
+		}
+		handler = absolute
+	}
+	if strings.ContainsRune(handler, '\'') {
+		return "", "", fmt.Errorf("handler cannot contain \"'\": %q", handler)
+	}
+	if strings.ContainsRune(command, '\'') {
+		return "", "", fmt.Errorf("command cannot contain \"'\": %q", command)
+	}
 	name := makeName(command)
 	flags := ""
 	if debug {
 		flags = " --debug"
 	}
-	switch {
-	case shell == shellBash && runtime.GOOS == "darwin":
+	switch shell {
+	case shellBash3:
 		scriptPath = filepath.Join("bash-completion", "completions", command)
 		script = fmt.Sprintf(`_%[1]s() {
   local completion
@@ -771,7 +790,7 @@ func generateCompletionScript(shell, command, handler string, debug bool) (scrip
 complete -o bashdefault -o default -F _%[1]s -- '%[2]s'
 `, name, command, handler, flags)
 
-	case shell == shellBash:
+	case shellBash:
 		scriptPath = filepath.Join("bash-completion", "completions", command)
 		script = fmt.Sprintf(`_%[1]s() {
   mapfile -t COMPREPLY < <(command '%[3]s' completion%[4]s --complete bash -- "${COMP_WORDS[@]:1:COMP_CWORD}")
@@ -779,8 +798,9 @@ complete -o bashdefault -o default -F _%[1]s -- '%[2]s'
 complete -o bashdefault -o default -F _%[1]s -- '%[2]s'
 `, name, command, handler, flags)
 
-	case shell == shellFish:
+	case shellFish:
 		scriptPath = filepath.Join("fish", "vendor_completions.d", command+".fish")
+		handler = strings.ReplaceAll(handler, `\`, `\\`)
 		script = fmt.Sprintf(`function _%[1]s
   set -l args (commandline -opc)
   set -e args[1]
@@ -792,7 +812,7 @@ end
 complete -f -n _%[1]s -a '$_%[1]s_comp' -c '%[2]s'
 `, name, command, handler, flags)
 
-	case shell == shellZsh:
+	case shellZsh:
 		scriptPath = filepath.Join("zsh", "site-functions", "_"+command)
 		script = fmt.Sprintf(`#compdef %[2]s
 _%[1]s() {
@@ -846,11 +866,14 @@ func doCompletionScript(writer io.Writer, shell, command, handler string, instal
 	} else if _, err := writer.Write([]byte(script)); err != nil {
 		return err
 	}
-	return nil
+	return Exit("", 0)
 }
 
 // CompletionCommand serves completion requests or prints/installs a shell script.
-func CompletionCommand() *Command {
+// Scripts complete the root command's name (or --alias) by invoking os.Args[0].
+// Relative executable paths are resolved when generating the script.
+// Extra flag actions can return Exit("", 0) to skip the completion action.
+func CompletionCommand(extraFlags ...Flag) *Command {
 	// FIXME: Dispatch --complete before normal root hooks and required-flag checks.
 	// Action runs too late: a required root --token blocks completion and can print
 	// help into its output, while application hooks still run for every request.
@@ -864,7 +887,7 @@ func CompletionCommand() *Command {
 		Name:      "completion",
 		Usage:     "generate shell completion",
 		ArgsUsage: "[options]... [shell] [-- complete-args]...",
-		Flags: []Flag{
+		Flags: append([]Flag{
 			&BoolFlag{
 				Name:        "complete",
 				Destination: &complete,
@@ -884,19 +907,22 @@ func CompletionCommand() *Command {
 				Name:        "alias",
 				Destination: &alias,
 				Usage:       "Generate completion script for command alias",
-			},
-		},
+			}}, extraFlags...,
+		),
 		Arguments: []Argument{
 			&StringArg{
 				Name:        "shell",
 				Destination: &shell,
-				Suggestions: []Suggestion{{Text: shellBash}, {Text: shellFish}, {Text: shellZsh}},
+				Suggestions: []Suggestion{{Text: shellBash}, {Text: shellBash3}, {Text: shellFish}, {Text: shellZsh}},
 			},
 			&StringArgs{Name: "complete-args", Destination: &completeArgs, Max: -1},
 		},
 		Action: func(ctx context.Context, c *Command) error {
 			if shell == "" {
 				shell = filepath.Base(os.Getenv("SHELL"))
+				if shell == shellBash && runtime.GOOS == "darwin" {
+					shell = shellBash3
+				}
 			}
 			if complete {
 				var debugWriter io.Writer
@@ -906,9 +932,9 @@ func CompletionCommand() *Command {
 				completion := MakeCompletion(ctx, c.Root(), shell, completeArgs, debugWriter)
 				return completion.Reply(c.Writer)
 			}
-			handler := c.Root().Name
+			handler := os.Args[0]
 			if alias == "" {
-				alias = handler
+				alias = c.Root().Name
 			}
 			return doCompletionScript(c.Writer, shell, alias, handler, install, debug)
 		},

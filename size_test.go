@@ -299,9 +299,7 @@ func TestSizeCompletion(t *testing.T) {
 
 	completion := cli.MakeCompletion(t.Context(), root, "bash", []string{"--size=1Mi"}, nil)
 	var output strings.Builder
-	if err := completion.Reply(&output); err != nil {
-		t.Fatal(err)
-	}
+	requireSuccessfulExit(t, completion.Reply(&output))
 	if got, want := output.String(), "--size=1MiB\n"; got != want {
 		t.Fatalf("inline reply = %q, want %q", got, want)
 	}

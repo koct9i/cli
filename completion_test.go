@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,6 +20,14 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+func requireSuccessfulExit(t *testing.T, err error) {
+	t.Helper()
+	var exit ExitCoder
+	if !errors.As(err, &exit) || exit.ExitCode() != 0 {
+		t.Fatalf("error = %v, want exit code 0", err)
+	}
+}
+
 func completionOutputMatches(output []Suggestion, want map[string]string) bool {
 	if len(output) != len(want) {
 		return false
@@ -28,6 +37,148 @@ func completionOutputMatches(output []Suggestion, want map[string]string) bool {
 		got[value.Text] = value.Note
 	}
 	return reflect.DeepEqual(got, want)
+}
+
+func TestCompletionCommandExtraFlags(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		args        []string
+		wantActions []string
+		wantOutput  string
+		wantScript  bool
+		stop        bool
+	}{
+		{name: "unset", args: []string{"bash"}, wantScript: true},
+		{name: "boolean", args: []string{"--refresh", "bash"}, wantActions: []string{"refresh=true"}, stop: true},
+		{name: "explicit false", args: []string{"--refresh=false", "bash"}, wantActions: []string{"refresh=false"}, stop: true},
+		{name: "string alias", args: []string{"-s", "custom", "bash"}, wantActions: []string{"source=custom"}, stop: true},
+		{name: "empty string", args: []string{"--source=", "bash"}, wantActions: []string{"source="}, stop: true},
+		{
+			name: "exit stops completion", args: []string{"--source", "custom", "--complete", "bash", "--", "con"},
+			wantActions: []string{"source=custom"}, stop: true,
+		},
+		{
+			name: "exit stops later flag actions", args: []string{"--refresh", "--source", "custom", "bash"},
+			wantActions: []string{"refresh=true"}, stop: true,
+		},
+		{
+			name: "nil continues script generation", args: []string{"--source", "custom", "bash"},
+			wantActions: []string{"source=custom"}, wantScript: true,
+		},
+		{
+			name: "nil continues completion", args: []string{"--source", "custom", "--complete", "bash", "--", "con"},
+			wantActions: []string{"source=custom"}, wantOutput: "configure\n",
+		},
+		{name: "flag without action", args: []string{"--passive", "bash"}, wantScript: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var output bytes.Buffer
+			var actions []string
+			completion := CompletionCommand(
+				&BoolFlag{
+					Name: "refresh",
+					Action: func(_ context.Context, _ *Command, value bool) error {
+						actions = append(actions, fmt.Sprintf("refresh=%t", value))
+						if tt.stop {
+							return Exit("", 0)
+						}
+						return nil
+					},
+				},
+				&StringFlag{
+					Name: "source", Aliases: []string{"s"}, Value: "default",
+					Action: func(_ context.Context, _ *Command, value string) error {
+						actions = append(actions, "source="+value)
+						if tt.stop {
+							return Exit("", 0)
+						}
+						return nil
+					},
+				},
+				&BoolFlag{Name: "passive"},
+			)
+			completionCalled := false
+			completionAction := completion.Action
+			completion.Action = func(ctx context.Context, command *Command) error {
+				completionCalled = true
+				return completionAction(ctx, command)
+			}
+			root := &Command{
+				Name: "sand", Writer: &output, ErrWriter: io.Discard,
+				ExitErrHandler: func(context.Context, *Command, error) {},
+				Commands:       []*Command{completion, {Name: "configure"}},
+			}
+			requireSuccessfulExit(t, root.Run(t.Context(), append([]string{"sand", "completion"}, tt.args...)))
+			if completionCalled == tt.stop {
+				t.Errorf("completion action called = %t, want %t", completionCalled, !tt.stop)
+			}
+			if !slices.Equal(actions, tt.wantActions) {
+				t.Errorf("flag actions = %q, want %q", actions, tt.wantActions)
+			}
+			if tt.wantScript {
+				if !strings.Contains(output.String(), " completion --complete bash --") || !strings.Contains(output.String(), "-- 'sand'") {
+					t.Fatalf("expected completion script, got %q", output.String())
+				}
+			} else if output.String() != tt.wantOutput {
+				t.Fatalf("completion output = %q, want %q", output.String(), tt.wantOutput)
+			}
+		})
+	}
+}
+
+func TestCompletionCommandHandler(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []string{shellBash, shellBash3, shellFish, shellZsh} {
+		for _, tt := range []struct {
+			name       string
+			invocation string
+			handler    string
+			alias      string
+		}{
+			{name: "path lookup", invocation: "actual-tool", handler: "actual-tool"},
+			{name: "current directory", invocation: "." + string(filepath.Separator) + "actual-tool", handler: filepath.Join(dir, "actual-tool")},
+			{name: "relative path with alias", invocation: filepath.Join("bin", "actual-tool"), handler: filepath.Join(dir, "bin", "actual-tool"), alias: "tool"},
+			{name: "absolute path with alias", invocation: filepath.Join(dir, "actual handler"), handler: filepath.Join(dir, "actual handler"), alias: "tool"},
+		} {
+			t.Run(shell+"/"+tt.name, func(t *testing.T) {
+				originalArgs := os.Args
+				t.Cleanup(func() { os.Args = originalArgs })
+				os.Args = []string{tt.invocation}
+				var output bytes.Buffer
+				root := &Command{
+					Name: "sand", Writer: &output, ErrWriter: io.Discard,
+					ExitErrHandler: func(context.Context, *Command, error) {},
+					Commands:       []*Command{CompletionCommand()},
+				}
+				args := []string{"sand", "completion"}
+				command := "sand"
+				if tt.alias != "" {
+					args = append(args, "--alias", tt.alias)
+					command = tt.alias
+				}
+				requireSuccessfulExit(t, root.Run(t.Context(), append(args, shell)))
+				replyShell := shell
+				if shell == shellBash3 {
+					replyShell = shellBash
+				}
+				invocation := "command '" + tt.handler + "' completion --complete " + replyShell + " --"
+				registration := "-- '" + command + "'"
+				switch shell {
+				case shellFish:
+					registration = "-c '" + command + "'"
+				case shellZsh:
+					registration = "compdef -- _" + command + " '" + command + "'"
+				}
+				if !strings.Contains(output.String(), invocation) || !strings.Contains(output.String(), registration) {
+					t.Fatalf("script = %q, want handler invocation %q and command registration %q", output.String(), invocation, registration)
+				}
+			})
+		}
+	}
 }
 
 func TestCompletionPreservesConfiguredSources(t *testing.T) {
@@ -61,9 +212,7 @@ func TestCompletionPreservesConfiguredSources(t *testing.T) {
 					ExitErrHandler: func(ctx context.Context, c *cli.Command, err error) {},
 				}
 				args := []string{"completion", "--disable-" + source, ""}
-				if err := MakeCompletion(t.Context(), root, shell, args, nil).Reply(root.Writer); err != nil {
-					t.Fatal(err)
-				}
+				requireSuccessfulExit(t, MakeCompletion(t.Context(), root, shell, args, nil).Reply(root.Writer))
 				data, err := os.ReadFile(configPath)
 				if err != nil {
 					t.Fatal(err)
@@ -81,9 +230,7 @@ func TestCompletionInstallCreatesParentDirectories(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", dataHome)
 
 	var output bytes.Buffer
-	if err := doCompletionScript(&output, "bash", "go", "golang-tool-completion", true, false); err != nil {
-		t.Fatal(err)
-	}
+	requireSuccessfulExit(t, doCompletionScript(&output, "bash", "go", "golang-tool-completion", true, false))
 
 	scriptPath := filepath.Join(dataHome, "bash-completion", "completions", "go")
 	data, err := os.ReadFile(scriptPath)
@@ -112,7 +259,8 @@ func TestCompletionScriptsPreserveDebug(t *testing.T) {
 					var output bytes.Buffer
 					root := &Command{
 						Name: "sand", Writer: &output, ErrWriter: io.Discard,
-						Commands: []*Command{CompletionCommand()},
+						ExitErrHandler: func(context.Context, *Command, error) {},
+						Commands:       []*Command{CompletionCommand()},
 					}
 					args := []string{"sand", "completion", "--alias", "tool"}
 					if install {
@@ -121,9 +269,7 @@ func TestCompletionScriptsPreserveDebug(t *testing.T) {
 					if debug {
 						args = append(args, "--debug")
 					}
-					if err := root.Run(t.Context(), append(args, tt.shell)); err != nil {
-						t.Fatal(err)
-					}
+					requireSuccessfulExit(t, root.Run(t.Context(), append(args, tt.shell)))
 					script := output.String()
 					if install {
 						scriptPath := filepath.Join(dataHome, filepath.FromSlash(tt.path))
@@ -136,7 +282,7 @@ func TestCompletionScriptsPreserveDebug(t *testing.T) {
 							t.Fatalf("install output %q does not mention %q", output.String(), scriptPath)
 						}
 					}
-					want := `'sand' completion`
+					want := " completion"
 					if debug {
 						want += " --debug"
 					}
@@ -157,6 +303,7 @@ func TestCompletionDebugStaysOnStderr(t *testing.T) {
 				var output, diagnostics bytes.Buffer
 				root := &Command{
 					Name: "sand", Writer: &output, ErrWriter: &diagnostics,
+					ExitErrHandler: func(context.Context, *Command, error) {},
 					Commands: []*Command{CompletionCommand(), {
 						Name: "configure",
 						Arguments: []Argument{&StringArg{
@@ -169,9 +316,7 @@ func TestCompletionDebugStaysOnStderr(t *testing.T) {
 					args = append(args, "--debug")
 				}
 				args = append(args, shell, "--", "configure", "re")
-				if err := root.Run(t.Context(), args); err != nil {
-					t.Fatal(err)
-				}
+				requireSuccessfulExit(t, root.Run(t.Context(), args))
 				want := map[string]string{"bash": "result\n", "fish": "result\t\n", "zsh": "result:\n"}[shell]
 				if output.String() != want {
 					t.Fatalf("completion output = %q, want %q", output.String(), want)
@@ -259,14 +404,10 @@ func TestCompletionStateDoesNotLeakBetweenRequests(t *testing.T) {
 		},
 	}
 
-	if err := MakeCompletion(context.Background(), root, "bash", []string{"run", "example"}, nil).Reply(root.Writer); err != nil {
-		t.Fatal(err)
-	}
+	requireSuccessfulExit(t, MakeCompletion(context.Background(), root, "bash", []string{"run", "example"}, nil).Reply(root.Writer))
 	output.Reset()
 
-	if err := MakeCompletion(context.Background(), root, "bash", []string{"run", "-"}, nil).Reply(root.Writer); err != nil {
-		t.Fatal(err)
-	}
+	requireSuccessfulExit(t, MakeCompletion(context.Background(), root, "bash", []string{"run", "-"}, nil).Reply(root.Writer))
 
 	if got := output.String(); !strings.Contains(got, "-v") {
 		t.Fatalf("second completion = %q, want flag completion", got)
@@ -301,9 +442,7 @@ func TestCompletionDoesNotRunCommandHandlers(t *testing.T) {
 			},
 		}},
 	}
-	if err := MakeCompletion(t.Context(), root, "bash", []string{"configure", ""}, nil).Reply(root.Writer); err != nil {
-		t.Fatal(err)
-	}
+	requireSuccessfulExit(t, MakeCompletion(t.Context(), root, "bash", []string{"configure", ""}, nil).Reply(root.Writer))
 	if output.String() != "name:\n" || errOutput.Len() != 0 || len(calls) != 0 {
 		t.Fatalf("completion: stdout %q, stderr %q, handlers %v", output.String(), errOutput.String(), calls)
 	}
@@ -887,9 +1026,7 @@ func TestCompletionReplyPreservesValues(t *testing.T) {
 				want += "\n"
 				for range 2 {
 					var output strings.Builder
-					if err := completion.Reply(&output); err != nil {
-						t.Fatal(err)
-					}
+					requireSuccessfulExit(t, completion.Reply(&output))
 					if output.String() != want || !completionOutputMatches(completion.Output, wantResult) {
 						t.Fatalf("Reply = %q, values = %v; want %q and %v", output.String(), completion.Output, want, wantResult)
 					}
@@ -912,9 +1049,7 @@ func TestCompletionReplyPreservesSuggestions(t *testing.T) {
 	const wantReply = "zeta\tLast\nalpha\tFirst\nalpha\tSecond\n"
 	for range 2 {
 		var output strings.Builder
-		if err := completion.Reply(&output); err != nil {
-			t.Fatal(err)
-		}
+		requireSuccessfulExit(t, completion.Reply(&output))
 		if output.String() != wantReply || !slices.Equal(completion.Output, wantOutput) {
 			t.Fatalf("Reply = %q, values = %v; want %q and %v", output.String(), completion.Output, wantReply, wantOutput)
 		}
@@ -962,9 +1097,7 @@ func TestCompletionReplyEscapesBashMetacharacters(t *testing.T) {
 			completion := &Completion{Shell: shellBash, AddPrefix: tt.addPrefix, CutPrefix: tt.cutPrefix, Output: slices.Clone(original)}
 			for range 2 {
 				var output strings.Builder
-				if err := completion.Reply(&output); err != nil {
-					t.Fatal(err)
-				}
+				requireSuccessfulExit(t, completion.Reply(&output))
 				if output.String() != tt.want+"\n" || !slices.Equal(completion.Output, original) {
 					t.Fatalf("Reply = %q, values = %v; want %q and %v", output.String(), completion.Output, tt.want+"\n", original)
 				}
@@ -983,9 +1116,7 @@ func TestCompletionReplyQuotingAcrossShells(t *testing.T) {
 			completion := &Completion{Shell: tt.shell}
 			completion.Suggest("{host:<value>&(x)}", "Server host")
 			var output strings.Builder
-			if err := completion.Reply(&output); err != nil {
-				t.Fatal(err)
-			}
+			requireSuccessfulExit(t, completion.Reply(&output))
 			if output.String() != tt.want || !slices.Equal(completion.Output, []Suggestion{{Text: "{host:<value>&(x)}", Note: "Server host"}}) {
 				t.Fatalf("Reply = %q, values = %v; want %q and an unchanged candidate", output.String(), completion.Output, tt.want)
 			}
@@ -1031,9 +1162,7 @@ func TestCompletionReplyPreservesUnknownShellEscapes(t *testing.T) {
 			completion := &Completion{Shell: shell}
 			completion.Suggest(`\{value\:true\}`, "Value")
 			var output strings.Builder
-			if err := completion.Reply(&output); err != nil {
-				t.Fatal(err)
-			}
+			requireSuccessfulExit(t, completion.Reply(&output))
 			if want := "\\{value\\:true\\}\n"; output.String() != want {
 				t.Fatalf("Reply = %q, want %q", output.String(), want)
 			}
@@ -1085,9 +1214,7 @@ func TestCompletionPreservesCurrentForBashAmbiguity(t *testing.T) {
 			}
 			for range 2 {
 				var output strings.Builder
-				if err := completion.Reply(&output); err != nil {
-					t.Fatal(err)
-				}
+				requireSuccessfulExit(t, completion.Reply(&output))
 				if output.String() != tt.want || !completionOutputMatches(completion.Output, wantResult) {
 					t.Fatalf("Reply = %q, values = %v; want %q and %v", output.String(), completion.Output, tt.want, wantResult)
 				}
@@ -1111,9 +1238,7 @@ func TestBashFixupAccountsForCutPrefix(t *testing.T) {
 	}
 	for range 2 {
 		var output strings.Builder
-		if err := completion.Reply(&output); err != nil {
-			t.Fatal(err)
-		}
+		requireSuccessfulExit(t, completion.Reply(&output))
 		if output.String() != "a:x\nab:x\nx\n" || !completionOutputMatches(completion.Output, wantResult) {
 			t.Fatalf("Reply = %q, values = %v; want the current replacement and unchanged values", output.String(), completion.Output)
 		}
@@ -1144,9 +1269,7 @@ func TestBashFlagWordBreaks(t *testing.T) {
 			}
 			for range 2 {
 				var output strings.Builder
-				if err := completion.Reply(&output); err != nil {
-					t.Fatal(err)
-				}
+				requireSuccessfulExit(t, completion.Reply(&output))
 				if output.String() != "result\n" || !reflect.DeepEqual(words, original) || !completionOutputMatches(completion.Output, wantResult) {
 					t.Fatalf("completion = %q, words = %v, values = %v; want result and unchanged input and values", output.String(), words, completion.Output)
 				}
@@ -1198,9 +1321,7 @@ func TestStringSliceFlagCompletion(t *testing.T) {
 				}
 				if strings.HasPrefix(tt.words[len(tt.words)-1], "--tag=") {
 					var reply strings.Builder
-					if err := completion.Reply(&reply); err != nil {
-						t.Fatal(err)
-					}
+					requireSuccessfulExit(t, completion.Reply(&reply))
 					want := map[string]string{
 						"bash": "--tag=alpha,beta    (B)\n--tag=alpha,beta,\n",
 						"fish": "--tag=alpha,beta\tB\n--tag=alpha,beta,\t\n",
@@ -1386,6 +1507,37 @@ func TestValueCompletionPreservesParsing(t *testing.T) {
 	}
 }
 
+func TestCompletionScriptRejectsQuotes(t *testing.T) {
+	for _, shell := range []string{shellBash, shellBash3, shellFish, shellZsh} {
+		for _, tt := range []struct {
+			name    string
+			command string
+			handler string
+		}{
+			{name: "command", command: "test'tool", handler: "handler"},
+			{name: "handler", command: "test-tool", handler: "handler's-tool"},
+		} {
+			for _, install := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/install=%t", shell, tt.name, install), func(t *testing.T) {
+					dataHome := filepath.Join(t.TempDir(), "data")
+					t.Setenv("XDG_DATA_HOME", dataHome)
+					var output bytes.Buffer
+					err := doCompletionScript(&output, shell, tt.command, tt.handler, install, false)
+					if err == nil || !strings.Contains(err.Error(), tt.name+" cannot contain") {
+						t.Fatalf("error = %v, want rejection of quote in %s", err, tt.name)
+					}
+					if output.Len() != 0 {
+						t.Errorf("invalid input produced output: %q", output.String())
+					}
+					if _, err := os.Stat(dataHome); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("invalid input changed installation directory: %v", err)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestInstalledCompletionScripts(t *testing.T) {
 	for _, shell := range []string{shellBash, shellFish, shellZsh} {
 		for _, command := range []string{"test-tool", "test_tool", "test.tool+v2"} {
@@ -1405,7 +1557,7 @@ func TestInstalledCompletionScripts(t *testing.T) {
 						t.Setenv("XDG_DATA_HOME", dataHome)
 						// Exercise shell quoting with a real executable path.
 						//nolint:gocritic //backslack
-						handler := filepath.Join(dir, "handler with\"$COMPLETION_TEST_COMMAND`\\(quotes)")
+						handler := filepath.Join(dir, "handler with\"$COMPLETION_TEST_COMMAND`\\\\(quotes)")
 						if err := os.WriteFile(handler, []byte(`#!/bin/sh
 printf '%s\000' "$@" > "$COMPLETION_TEST_ARGS"
 printf '%s' "$COMPLETION_TEST_REPLY"
@@ -1413,9 +1565,7 @@ printf '%s' "$COMPLETION_TEST_REPLY"
 							t.Fatal(err)
 						}
 						var installOutput bytes.Buffer
-						if err := doCompletionScript(&installOutput, shell, command, handler, true, debug); err != nil {
-							t.Fatal(err)
-						}
+						requireSuccessfulExit(t, doCompletionScript(&installOutput, shell, command, handler, true, debug))
 						scriptPath, _, err := generateCompletionScript(shell, command, handler, debug)
 						if err != nil {
 							t.Fatal(err)
@@ -1533,9 +1683,7 @@ func TestCompletionInstallDefaultDataHome(t *testing.T) {
 			t.Setenv("USERPROFILE", homeDir)
 			t.Setenv("XDG_DATA_HOME", "")
 			var output bytes.Buffer
-			if err := doCompletionScript(&output, tt.shell, "test-tool", "handler", true, false); err != nil {
-				t.Fatal(err)
-			}
+			requireSuccessfulExit(t, doCompletionScript(&output, tt.shell, "test-tool", "handler", true, false))
 			scriptPath := filepath.Join(homeDir, ".local", "share", filepath.FromSlash(tt.path))
 			if data, err := os.ReadFile(scriptPath); err != nil || len(data) == 0 {
 				t.Fatalf("default installation at %q: %q, %v", scriptPath, data, err)

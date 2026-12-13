@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 
 	"github.com/urfave/cli/v3"
@@ -119,24 +120,33 @@ type (
 	ExitCoder = cli.ExitCoder
 )
 
-var (
-	HelpFlag = BoolFlag{
-		Name:    "help",
-		Aliases: []string{"h"},
-		Usage:   "show help",
-		Action: func(ctx context.Context, c *Command, b bool) (err error) {
-			if c == c.Root() {
-				err = cli.ShowRootCommandHelp(c)
-			} else {
-				err = cli.ShowSubcommandHelp(c)
+// HelpFlag prints help with --help or -h.
+// Should be added to the root command together with HideHelp,
+// so subcommands inherit its action instead of built-in help.
+var HelpFlag = BoolFlag{
+	Name:    "help",
+	Aliases: []string{"h"},
+	Usage:   "show help",
+	Action: func(ctx context.Context, cmd *Command, _ bool) (err error) {
+		root := cmd.Root()
+		var tmpl string
+		if cmd == root {
+			tmpl = cmp.Or(cmd.CustomRootCommandHelpTemplate, cli.RootCommandHelpTemplate)
+		} else {
+			tmpl = cli.CommandHelpTemplate
+			if len(cmd.VisibleCommands()) > 0 {
+				tmpl = cli.SubcommandHelpTemplate
 			}
-			if err != nil {
-				return err
-			}
-			return Exit("", 0)
-		},
-	}
-)
+			tmpl = cmp.Or(cmd.CustomHelpTemplate, root.CustomHelpTemplate, tmpl)
+		}
+		funcs := map[string]any{}
+		if cmd.ExtraInfo != nil {
+			funcs["ExtraInfo"] = cmd.ExtraInfo
+		}
+		cli.HelpPrinterCustom(root.Writer, tmpl, cmd, funcs)
+		return Exit("", 0)
+	},
+}
 
 func Exit(message any, exitCode int) ExitCoder {
 	return cli.Exit(message, exitCode)

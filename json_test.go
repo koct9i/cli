@@ -329,10 +329,7 @@ func TestJSONRArgsShellCompletion(t *testing.T) {
 		for _, args := range [][]string{{""}, {"server:{", "ho"}, {"na"}} {
 			output.Reset()
 			command := append([]string{"sand", "completion", "--complete", shell, "--", "configure"}, args...)
-			err := root.Run(t.Context(), command)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireSuccessfulExit(t, root.Run(t.Context(), command))
 			want, help := "name:", "Service name /name"
 			if len(args) > 1 {
 				want, help = "host:", "Server host /server/host"
@@ -381,9 +378,7 @@ func TestJSONRArgsValueShellCompletion(t *testing.T) {
 		t.Run(tt.shell+"/"+tt.input, func(t *testing.T) {
 			c := cli.MakeCompletion(t.Context(), root, tt.shell, []string{tt.input}, nil)
 			var output bytes.Buffer
-			if err := c.Reply(&output); err != nil {
-				t.Fatal(err)
-			}
+			requireSuccessfulExit(t, c.Reply(&output))
 			if output.String() != tt.want {
 				t.Fatalf("Reply = %q, want %q", output.String(), tt.want)
 			}
@@ -682,9 +677,7 @@ func TestRelaxedJSONFlagBashWordBreaks(t *testing.T) {
 		t.Run(strings.Join(tt.words, " "), func(t *testing.T) {
 			completion := cli.MakeCompletion(t.Context(), root, "bash", tt.words, nil)
 			var reply bytes.Buffer
-			if err := completion.Reply(&reply); err != nil {
-				t.Fatal(err)
-			}
+			requireSuccessfulExit(t, completion.Reply(&reply))
 			if completion.Input != tt.input || completion.CutPrefix != tt.cut || reply.String() != tt.reply {
 				t.Fatalf("input %q, cut %q, reply %q; want %q, %q, %q", completion.Input, completion.CutPrefix, reply.String(), tt.input, tt.cut, tt.reply)
 			}
