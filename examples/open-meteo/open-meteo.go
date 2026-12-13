@@ -12,11 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 
 	"github.com/koct9i/cli"
 	"github.com/koct9i/cli/humanize"
 	"github.com/koct9i/cli/jsonr"
+)
+
+const (
+	openMeteoEndpoint = "https://api.open-meteo.com/v1/forecast"
 )
 
 // Weather variable names and descriptions from https://open-meteo.com/en/docs.
@@ -25,7 +30,7 @@ var currentWeatherVariables = []cli.Suggestion{
 	{Text: "relative_humidity_2m", Note: "Relative Humidity (2 m)"},
 	{Text: "apparent_temperature", Note: "Apparent Temperature"},
 	{Text: "is_day", Note: "Is Day or Night"},
-	{Text: "precipitation", Note: "Precipitation"},
+	{Text: "precipitation", Note: "Precipitation (rain + showers + snow)"},
 	{Text: "rain", Note: "Rain"},
 	{Text: "showers", Note: "Showers"},
 	{Text: "snowfall", Note: "Snowfall"},
@@ -215,8 +220,8 @@ func (r ForecastRequest) query() url.Values {
 }
 
 func (r ForecastRequest) execute(ctx context.Context, client *http.Client) (any, error) {
-	endpoint := "https://api.open-meteo.com/v1/forecast?" + r.query().Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
+	url := openMeteoEndpoint + "?" + r.query().Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
@@ -240,9 +245,9 @@ func (r ForecastRequest) execute(ctx context.Context, client *http.Client) (any,
 
 func newCommand(client *http.Client) *cli.Command {
 	request := ForecastRequest{
-		Latitude:     52.52,
-		Longitude:    13.41,
-		Current:      []string{"temperature_2m"},
+		Latitude:     52.366,
+		Longitude:    4.901,
+		Current:      []string{"temperature_2m", "precipitation"},
 		Timezone:     "auto",
 		ForecastDays: 7,
 	}
@@ -253,11 +258,13 @@ func newCommand(client *http.Client) *cli.Command {
 		UsageText:   "[request JSON ...]",
 	}
 
+	var stdJSON bool
+
 	command := cli.Command{
 		Name:      "open-meteo",
 		Usage:     "Request weather forecasts from Open-Meteo",
 		ArgsUsage: "[request JSON ...]",
-		Description: "Defaults to the current temperature in Berlin. Pass request fields as relaxed JSON.\n" +
+		Description: "Defaults to the current temperature and precipitation in Amsterdam. Pass request fields as relaxed JSON.\n" +
 			"JSON fields override flags; omitted fields keep their flag values or defaults.",
 		Flags: []cli.Flag{
 			&cli.Float64Flag{
@@ -305,6 +312,11 @@ func newCommand(client *http.Client) *cli.Command {
 				Value:       request.ForecastDays,
 				Destination: &request.ForecastDays,
 			},
+			&cli.BoolFlag{
+				Name:        "json",
+				Usage:       "Print standard JSON",
+				Destination: &stdJSON,
+			},
 		},
 		Arguments: []cli.Argument{arguments},
 		Commands:  []*cli.Command{cli.CompletionCommand()},
@@ -317,6 +329,9 @@ func newCommand(client *http.Client) *cli.Command {
 			response, err := request.execute(ctx, client)
 			if err != nil {
 				return err
+			}
+			if stdJSON {
+				return json.MarshalWrite(c.Writer, response, json.Deterministic(true), jsontext.WithIndent("  "))
 			}
 			return jsonr.NewEncoder(c.Writer, humanize.JSONOptions).Encode(response)
 		},

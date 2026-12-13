@@ -16,7 +16,7 @@ on your `PATH`. Completion installation selects the shell from `$SHELL`;
 pass `bash`, `fish`, or `zsh` explicitly to choose another shell.
 
 ```sh
-# Current temperature in Berlin (the defaults).
+# Current temperature and precipitation in Amsterdam (the defaults).
 open-meteo
 
 # Set commonly used parameters with flags.
@@ -25,7 +25,7 @@ open-meteo --latitude 51.5072 --longitude -0.1276 \
 
 # Every field of ForecastRequest is available as relaxed JSON arguments.
 open-meteo latitude:40.7128 longitude:-74.0060 \
-  'hourly:[temperature_2m precipitation_probability]' \
+  hourly:[temperature_2m precipitation_probability] \
   temperature_unit:fahrenheit wind_speed_unit:mph
 
 # Standard JSON works too.

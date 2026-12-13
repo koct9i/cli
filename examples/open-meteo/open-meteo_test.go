@@ -74,7 +74,7 @@ func TestRequestInputs(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			want := url.Values{
-				"latitude": {"52.52"}, "longitude": {"13.41"}, "current": {"temperature_2m"},
+				"latitude": {"52.366"}, "longitude": {"4.901"}, "current": {"temperature_2m,precipitation"},
 				"timezone": {"auto"}, "forecast_days": {"7"}, "past_days": {"0"},
 			}
 			for name, value := range tt.want {
