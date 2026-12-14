@@ -524,10 +524,7 @@ func TestCompletionSelectsHandler(t *testing.T) {
 					Suggestions: []Suggestion{{Text: "42", Note: "answer"}},
 				},
 				&BoolFlag{Name: "hidden", Hidden: true},
-				&struct {
-					StringFlag
-					ValueOptional
-				}{
+				&StringOptionalFlag{
 					Name: "fields", Aliases: []string{"columns"},
 					Completion: func(_ context.Context, completion *Completion) {
 						value := completion.Input
@@ -640,10 +637,7 @@ func TestCompletionFlagValues(t *testing.T) {
 			&BoolFlag{Name: "quiet", Aliases: []string{"q"}},
 			&BoolWithInverseFlag{Name: "color", Aliases: []string{"c"}, Value: true},
 			&cli.BoolWithInverseFlag{Name: "cache", Aliases: []string{"k"}, InversePrefix: "without-"},
-			&struct {
-				StringFlag
-				ValueOptional
-			}{Name: "fields"},
+			&StringOptionalFlag{Name: "fields"},
 			&StringFlag{Name: "vv"},
 		},
 		Commands: []*Command{{Name: "build"}},

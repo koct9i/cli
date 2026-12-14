@@ -177,7 +177,7 @@ func TestEnvVarsFlagPrecedence(t *testing.T) {
 	}
 }
 
-func TestValueOptionalParsing(t *testing.T) {
+func TestStringOptionalFlagParsing(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		args        []string
@@ -191,7 +191,7 @@ func TestValueOptionalParsing(t *testing.T) {
 		{name: "bare alias", args: []string{"-f", "payload"}, wantValue: "true", wantArgs: []string{"payload"}, wantSet: true},
 		{name: "inline value", args: []string{"--format=json", "payload"}, wantValue: "json", wantArgs: []string{"payload"}, wantSet: true},
 		{name: "inline alias", args: []string{"-f=json"}, wantValue: "json", wantSet: true},
-		{name: "empty value uses true", args: []string{"--format="}, wantValue: "true", wantSet: true},
+		{name: "empty inline value", args: []string{"--format="}, wantSet: true},
 		{name: "false value", args: []string{"--format=false"}, wantValue: "false", wantSet: true},
 		{
 			name: "separate word stays positional", args: []string{"--format", "json", "payload"},
@@ -207,10 +207,7 @@ func TestValueOptionalParsing(t *testing.T) {
 			var value string
 			var verbose bool
 			var positional []string
-			flag := &struct {
-				cli.StringFlag
-				cli.ValueOptional
-			}{Name: "format", Aliases: []string{"f"}, Value: "auto", Destination: &value}
+			flag := &cli.StringOptionalFlag{Name: "format", Aliases: []string{"f"}, Value: "auto", Destination: &value}
 			root := &cli.Command{
 				Name: "sand", Writer: io.Discard, ErrWriter: io.Discard,
 				Flags: []cli.Flag{flag, &cli.BoolFlag{Name: "verbose", Destination: &verbose}},
@@ -285,7 +282,7 @@ func TestHelpFlagTemplates(t *testing.T) {
 			wantFragments: []string{"NAME:\n   sand group", "COMMANDS:", "\n   show"},
 		},
 	} {
-		for _, name := range []string{"--help", "-h"} {
+		for _, name := range []string{"--help", "-h", "--help=true", "--help="} {
 			t.Run(tt.name+"/"+name, func(t *testing.T) {
 				var output, diagnostics bytes.Buffer
 				flag := cli.HelpFlag
@@ -317,12 +314,7 @@ func TestHelpFlagTemplates(t *testing.T) {
 					root.Commands[0].ExtraInfo = func() map[string]string { return map[string]string{"source": "command"} }
 				}
 				args := append([]string{"sand"}, tt.args...)
-				if err := root.Run(t.Context(), append(args, name)); err != nil {
-					var exit cli.ExitCoder
-					if !errors.As(err, &exit) || exit.ExitCode() != 0 {
-						t.Fatalf("help returned %v, want success", err)
-					}
-				}
+				requireSuccessfulExit(t, root.Run(t.Context(), append(args, name)))
 				if tt.wantFragments == nil && output.String() != tt.want {
 					t.Errorf("help output = %q, want %q", output.String(), tt.want)
 				}

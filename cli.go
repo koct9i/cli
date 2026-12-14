@@ -49,6 +49,11 @@ type (
 		cli.StringFlag
 		ValueCompletion
 	}
+	// StringOptionalFlag accepts a bare flag as "true" or an inline string value.
+	StringOptionalFlag = struct {
+		StringFlag
+		ValueOptional
+	}
 	IntSliceFlag = struct {
 		cli.IntSliceFlag
 		ValueSliceCompletion
@@ -123,11 +128,13 @@ type (
 // HelpFlag prints help with --help or -h.
 // Should be added to the root command together with HideHelp,
 // so subcommands inherit its action instead of built-in help.
-var HelpFlag = BoolFlag{
+// Its string value bypasses urfave/cli's built-in boolean help handling.
+var HelpFlag = StringOptionalFlag{
 	Name:    "help",
 	Aliases: []string{"h"},
 	Usage:   "show help",
-	Action: func(ctx context.Context, cmd *Command, _ bool) (err error) {
+	Hidden:  true,
+	Action: func(ctx context.Context, cmd *Command, _ string) (err error) {
 		root := cmd.Root()
 		var tmpl string
 		if cmd == root {
